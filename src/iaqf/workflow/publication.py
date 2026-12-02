@@ -32,20 +32,47 @@ def publication_lock(destination: Path) -> Iterator[None]:
         yield
 
 
-def publish_results(staged: Path, destination: Path) -> None:
-    """Replace only staged tables and figures, rolling back a failed replacement.
+@contextmanager
+def result_workspace(destination: Path) -> Iterator[Path]:
+    """Create scratch space on the destination volume and discard it on exit."""
+    destination = Path(destination)
+    destination.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination, prefix=".iaqf-run-") as workspace:
+        yield Path(workspace)
+
+
+@contextmanager
+def staged_results(
+    destination: Path, *, preserve_existing: bool = False
+) -> Iterator[Path]:
+    """Collect one workflow's products privately and publish only on success.
+
+    A child can publish into its parent's staging directory. The parent then
+    commits all children together. A standalone run commits to its own caller's
+    destination, so the very same child has both execution modes.
+    """
+    with result_workspace(destination) as staged:
+        yield staged
+        publish_results(staged, Path(destination), preserve_existing=preserve_existing)
+
+
+def publish_results(
+    staged: Path, destination: Path, *, preserve_existing: bool = False
+) -> None:
+    """Replace only staged products, rolling back a failed replacement.
 
     Staging takes place on the destination filesystem so each Path.replace is
     atomic. Readers opening multiple files should do so after the CLI finishes.
     """
     files = sorted(
-        path.relative_to(staged)
-        for group in ("tables", "figures")
-        for path in (staged / group).glob("*")
-        if path.is_file()
+        path.relative_to(staged) for path in staged.rglob("*") if path.is_file()
     )
     destination.mkdir(parents=True, exist_ok=True)
     with publication_lock(destination), TemporaryDirectory(dir=staged) as temp:
+        if preserve_existing:
+            # Another downloader may have filled the cache during our request.
+            # Decide under the same lock that protects the ensuing replacements.
+            files = [path for path in files if not (destination / path).exists()]
         backup_dir = Path(temp)
         # Complete all backups first. A permission or disk-space error here
         # leaves the previously published run intact.

@@ -20,7 +20,9 @@ Thumbs.db
 !.env.example
 /*.zip
 /new-results/
-/results/.iaqf-run-*/
+.iaqf-run-*/
+/results/cleaned/
+/data/downloaded/
 
 # Rebuild these three minute-level tables with python -m iaqf --offline.
 /results/tables/basis_output.csv

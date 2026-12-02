@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from iaqf.workflow.publication import publish_results
+from iaqf.workflow.publication import publish_results, staged_results
 
 
 def write_products(directory: Path, contents: dict[str, bytes]) -> None:
@@ -18,6 +18,17 @@ def write_products(directory: Path, contents: dict[str, bytes]) -> None:
 
 class PublicationTests(unittest.TestCase):
     """Ensure users see their last successful run when publication fails."""
+
+    def test_cache_fill_rechecks_existing_files_at_commit(self) -> None:
+        """A slow missing-only download cannot replace a newer completed download."""
+        with TemporaryDirectory() as temporary:
+            cache = Path(temporary) / "raw"
+            with staged_results(cache, preserve_existing=True) as staged:
+                write_products(staged, {"one.csv": b"new one", "two.csv": b"old two"})
+                # Simulate a second writer finishing while this batch was fetching.
+                write_products(cache, {"two.csv": b"newer two"})
+            self.assertEqual((cache / "one.csv").read_bytes(), b"new one")
+            self.assertEqual((cache / "two.csv").read_bytes(), b"newer two")
 
     def test_partial_replacement_restores_prior_products(self) -> None:
         """Roll back updated and newly created files while preserving unrelated work."""

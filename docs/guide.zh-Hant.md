@@ -2,9 +2,11 @@
 
 本專案使用 2023 年 3 月 1 至 21 日的 UTC 分鐘行情，比較 BTC 在 USD、USDC 和 USDT 市場的報價。用隨附的六份市場快照可以離線重建五份 CSV 及報告的八張圖。
 
-GitHub 收錄六份原始行情、研究報告、八張圖、統計摘要及資料品質表。三份較大的分鐘明細可用下列離線指令重建，Git 會自動忽略這些衍生 CSV。[English overview](../README.md)
+GitHub 收錄六份原始行情、研究報告、八張圖、統計摘要及資料品質表。清洗後的快照和三份分鐘明細可用下列離線指令重建，Git 會自動忽略這些衍生 CSV。[English overview](../README.md) · [简体中文研究报告](../reports/stablecoin_research_report.zh-CN.pdf)
 
 ## 安裝與重現
+
+Windows 可直接雙擊專案根目錄的 `run-study.cmd`。它會讀取 `data/raw/` 的六份快照，並在完成後顯示結果路徑。先看 `results/tables/q1_summary.csv` 的分期摘要，八張圖在 `results/figures/`。在新電腦首次執行時，請先安裝 Python 3.12 和 Windows Python 啟動器，並連網讓腳本建立環境及安裝套件。之後可以離線重跑。
 
 在專案根目錄使用 Python 3.12 和獨立虛擬環境。Windows PowerShell 指令如下。
 
@@ -32,11 +34,15 @@ iaqf-stablecoin-research/
 │   ├── reporting/              畫圖與圖表定義
 │   ├── utils/                  共用 CSV 寫入、UTC 時間與觀測標記
 │   └── workflow/
-│       ├── pipeline.py         串接五個步驟
-│       ├── publication.py      發布完整結果及還原失敗的寫入
-│       └── steps/              acquire → validate → prepare → analyze → report
+│       ├── study/              完整研究的父工作流和專用活動
+│       ├── market_data/        下載、審核和清洗，每個工作流各有一個資料夾
+│       ├── analysis/           市場對齊與分鐘基差分析兩個工作流
+│       ├── reporting/          分期摘要、圖表及報告三個工作流
+│       └── publication.py      發布結果及還原失敗的寫入
 ├── data/raw/                   六份隨附的市場快照
+├── data/downloaded/            線上重新下載六個市場時的預設目錄
 ├── results/
+│   ├── cleaned/                清洗後的六份行情，供對齊工作流讀取
 │   ├── tables/                 資料品質、對齊後的輸入、分析明細與摘要
 │   └── figures/                圖 1 至圖 8，依主報告圖號命名
 ├── reports/                    Word 與 PDF 主報告
@@ -46,17 +52,50 @@ iaqf-stablecoin-research/
     └── integration/            CLI 與整個工作流程
 ```
 
-## 一次執行會做什麼
+## 執行完整研究或單一工作流
 
-| 步驟 | 模組 | 職責及產物 |
+`study` 是預設的父工作流。取得原始資料時，下載工作流按交易所分組，交給各交易所的子工作流取得所需快照。清洗工作流先執行品質檢查，再逐一呼叫單一市場的清洗子工作流。市場對齊、分鐘分析完成後，報告工作流分別呼叫分期摘要與圖表工作流。若下表所需的輸入檔已存在，就可以直接從該處開始執行。[研究父工作流](../src/iaqf/workflow/study/study_workflow.py) · [下載工作流](../src/iaqf/workflow/market_data/raw_data_download/raw_data_download_workflow.py) · [清洗工作流](../src/iaqf/workflow/market_data/data_cleaning/data_cleaning_workflow.py)
+
+11 個工作流各有自己的資料夾。每個 `*_workflow.py` 決定活動和子工作流的執行順序，同層的 `activities/` 收錄這個工作流專用的活動，每個 `*_activity.py` 定義一個活動。例如，單一市場清洗工作流的目錄位於 `src/iaqf/workflow/market_data/`。
+
+```text
+market_data_cleaning/
+├── market_data_cleaning_workflow.py
+└── activities/
+    ├── normalize_market_minutes_activity.py  整理 UTC 分鐘，標示有成交的價格
+    └── write_market_checkpoint_activity.py   寫出該市場的清洗檔
+```
+
+父工作流透過子工作流的入口清洗一個市場。跨工作流共用的行情規則、基差計算、繪圖工具和檔案寫入函式分別集中在 `data/`、`analysis/`、`reporting/` 和 `utils/`。例如要調整 Bitstamp 的 BTC/USDC 相對 BTC/USD 基差圖，可直接開啟負責這張圖的活動檔案。[單一市場清洗工作流](../src/iaqf/workflow/market_data/market_data_cleaning/market_data_cleaning_workflow.py) · [Bitstamp 基差圖活動](../src/iaqf/workflow/reporting/figure_generation/activities/draw_bitstamp_usdc_usd_basis_activity.py)
+
+| 指令 | 需要的資料 | 產物 |
 | --- | --- | --- |
-| 1. 取得資料 | `workflow/steps/acquire.py` | 比對設定的市場清單。離線模式一次列出缺檔，線上模式重用每個交易所的下載器。 |
-| 2. 檢查資料 | `workflow/steps/validate.py` | 檢查時間戳、重複分鐘、OHLCV 及資料來源標記，寫出 `missing_report.csv`。結構錯誤會中止流程並保留診斷表。 |
-| 3. 準備輸入 | `workflow/steps/prepare.py` | 對齊六個市場，從同一份資料產出價格概覽 `basis_output.csv` 和可供重跑的 `q1_basis_dataset.csv`。 |
-| 4. 計算基差 | `workflow/steps/analyze.py` | 使用已保存的對齊資料計算每分鐘的基差、費率門檻及報酬，寫出 `q1_analysis_output.csv`。 |
-| 5. 產出報告數據 | `workflow/steps/report.py` | 使用同一份分析明細，產出分期統計 `q1_summary.csv` 及八張圖。 |
+| `download` | 市場清單和已存在的原始檔 | 補取尚缺的市場快照。用 `download --refresh` 向交易所重新請求全部六份，預設寫入 `data/downloaded/`。 |
+| `audit` | 六份原始行情 | 產出 `results/tables/missing_report.csv`，可單獨檢查原始資料品質。 |
+| `clean` | 六份原始行情 | 呼叫品質檢查子工作流，將六份清洗後的行情寫入 `results/cleaned/`。 |
+| `align` | 六份清洗後的行情 | 在 `results/tables/` 產出 `q1_basis_dataset.csv` 和價格概覽 `basis_output.csv`。 |
+| `analyze` | `q1_basis_dataset.csv` | 寫出分鐘分析明細 `q1_analysis_output.csv`。 |
+| `summary` | `q1_analysis_output.csv` | 寫出分期統計 `q1_summary.csv`。 |
+| `figures` | `q1_analysis_output.csv` | 在 `results/figures/` 寫出八張圖。 |
+| `report` | `q1_analysis_output.csv` | 重新產出分期摘要與八張圖。 |
 
-`DataDownloader` 管理同一個交易所的客戶端與目的路徑。`DataValidator` 管理研究期間的預期分鐘格，供六個市場共用。`BasisComparison` 將每項基差的左右報價、分母及費率放在同一個不可變物件裡。對齊分鐘、分期和統計摘要使用可單獨測試的函式。各步驟透過函式參數傳遞檔案路徑或資料表，工作流程負責順序與發布。
+在專案根目錄的 Windows PowerShell 執行以下指令。第一行重跑完整研究。第二行示範如何從剛產出的分鐘明細重新繪圖。
+
+```powershell
+.\.venv\Scripts\python -m iaqf study --offline
+.\.venv\Scripts\python -m iaqf figures
+```
+
+想讀取其他目錄已存在的中間產物，可以指定 `align --cleaned-dir PATH` 或 `analyze --dataset FILE`。`summary`、`figures` 和 `report` 都接受 `--analysis FILE` 指向分鐘分析明細。搭配 `--output-dir PATH` 即可將結果寫到另一個目錄。
+
+如要比較交易所現在提供的同一期間資料，可依序執行以下指令。下載需要連網，結果取決於交易所是否仍提供該段歷史資料。第二行把分析結果寫到 `new-results/`，便於和報告的原始結果比較。
+
+```powershell
+.\.venv\Scripts\python -m iaqf download --refresh
+.\.venv\Scripts\python -m iaqf study --offline --data-dir .\data\downloaded --output-dir .\new-results
+```
+
+工作流負責安排執行順序，活動（activity）負責取回行情、讀寫 CSV 或繪圖等具體操作。整套研究在本機 Python 程序同步執行，可從已寫好的 CSV 重跑下游工作流。Temporal 的持久化執行、歷史回放和 Worker 任務佇列屬於 Temporal 服務提供的功能。本專案採用父工作流、子工作流與活動的職責劃分。[Temporal 活動](https://docs.temporal.io/activities) · [Temporal 子工作流](https://docs.temporal.io/child-workflows)
 
 ## 指標與樣本
 

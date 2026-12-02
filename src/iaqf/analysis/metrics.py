@@ -3,9 +3,9 @@
 import pandas as pd
 
 from iaqf.config import MARKETS
+from iaqf.data.cleaning import traded_minutes, utc_minute_keys
 
 from .comparisons import REPORT_COMPARISONS
-from .dataset import traded_minutes, utc_minute_keys
 from .regimes import add_regime_measures
 
 

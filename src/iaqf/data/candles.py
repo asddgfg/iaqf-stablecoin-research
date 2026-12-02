@@ -17,7 +17,7 @@ def valid_ohlc(prices: pd.DataFrame) -> pd.Series:
     )
 
 
-def _validated_candles(rows: list) -> pd.DataFrame:
+def validated_candles(rows: list) -> pd.DataFrame:
     """Return unique exchange candles indexed by minute, or reject invalid input."""
     if not rows:
         raise ValueError("The exchange returned no candles in the study window")
@@ -46,7 +46,7 @@ def regularize_candles(rows: list, start: int, end: int) -> pd.DataFrame:
     Leading gaps retain missing prices. The observation flag identifies genuine
     exchange candles, including any the venue supplied with zero trade volume.
     """
-    candles = _validated_candles(rows)
+    candles = validated_candles(rows)
     minute_grid = pd.RangeIndex(start, end + MINUTE_MS, MINUTE_MS, name="timestamp")
     frame = candles.reindex(minute_grid)
     frame["is_observed"] = minute_grid.isin(candles.index)

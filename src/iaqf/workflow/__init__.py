@@ -1,1 +1,1 @@
-"""Orchestration and publication of a complete research run."""
+"""Local workflow definitions for market data, analysis, reporting and the full study."""

@@ -2,84 +2,13 @@
 
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 
 from iaqf.config import DATA_DIR, MARKETS
-from iaqf.data.candles import valid_ohlc
-from iaqf.utils.observations import observation_flags
+from iaqf.data.cleaning import load_pair, utc_minute_keys
+from iaqf.data.cleaning import traded_minutes as traded_minutes
 
 from .comparisons import DATASET_COMPARISONS
-
-
-def utc_minute_keys(values: pd.Series, source: str) -> pd.Series:
-    """Parse UTC timestamps and reject missing, duplicated or subminute keys."""
-    times = pd.to_datetime(values, utc=True, errors="raise", format="mixed")
-    if times.isna().any() or times.duplicated().any():
-        raise ValueError(f"{source}: missing or duplicate UTC timestamp")
-    if not times.eq(times.dt.floor("min")).all():
-        raise ValueError(f"{source}: timestamp outside the one-minute grid")
-    return times
-
-
-def traded_minutes(close: pd.Series, volume: pd.Series) -> pd.Series:
-    """Select positive finite closes backed by positive finite minute volume."""
-    return np.isfinite(volume) & volume.gt(0) & np.isfinite(close) & close.gt(0)
-
-
-def _observed_minutes(flags: pd.Series, volume: pd.Series, path: Path) -> pd.Series:
-    """Validate provenance labels before selecting candles supplied by a venue."""
-    normalized = observation_flags(flags)
-    if not normalized.isin(["true", "false"]).all():
-        raise ValueError(f"{path}: invalid is_observed flag")
-    if (normalized.eq("false") & volume.ne(0)).any():
-        raise ValueError(f"{path}: synthetic candle without zero volume")
-    return normalized.eq("true")
-
-
-def _trade_range(candles: pd.DataFrame, traded: pd.Series) -> pd.Series:
-    """Measure (high − low) / open for valid OHLC bars with a recorded trade."""
-    ohlc = candles[["open", "high", "low", "close"]].apply(pd.to_numeric)
-    # This is within-candle price dispersion. An order-book spread would
-    # require simultaneous bid and ask observations.
-    return (ohlc["high"] - ohlc["low"]) / ohlc["open"].where(traded & valid_ohlc(ohlc))
-
-
-def load_pair(
-    filename: str | Path,
-    col_name: str,
-    data_dir: str | Path = DATA_DIR,
-    *,
-    include_range: bool = False,
-) -> pd.DataFrame:
-    """Read a market snapshot and retain volume and eligible closes by minute.
-
-    A zero-volume row may repeat a prior close. It keeps its timestamp but
-    cannot contribute a new price. Historic snapshots lack is_observed, so
-    the volume criterion applies independently of that optional column.
-    """
-    path = Path(data_dir) / filename
-    required = {"datetime", "close", "volume"}
-    if include_range:
-        required.update(("open", "high", "low"))
-    wanted = required | {"is_observed"}
-    candles = pd.read_csv(path, usecols=wanted.__contains__)
-    if candles.empty or not required.issubset(candles):
-        raise ValueError(
-            f"{path}: expected nonempty candle data with {sorted(required)}"
-        )
-    times = utc_minute_keys(candles["datetime"], str(path))
-    close = pd.to_numeric(candles["close"], errors="raise")
-    volume = pd.to_numeric(candles["volume"], errors="raise")
-    traded = traded_minutes(close, volume)
-    if "is_observed" in candles:
-        traded &= _observed_minutes(candles["is_observed"], volume, path)
-    frame = pd.DataFrame(
-        {"datetime": times, col_name: close.where(traded), f"{col_name}_volume": volume}
-    )
-    if include_range:
-        frame[f"{col_name}_range"] = _trade_range(candles, traded)
-    return frame.sort_values("datetime", ignore_index=True)
 
 
 def align_minutes(markets: list[pd.DataFrame]) -> pd.DataFrame:
@@ -95,6 +24,34 @@ def align_minutes(markets: list[pd.DataFrame]) -> pd.DataFrame:
     return aligned.reindex(minutes).rename_axis("datetime").reset_index()
 
 
+def read_cleaned_market(path: Path, market: str) -> pd.DataFrame:
+    """Load one cleaning-workflow artifact with its eligible prices and volumes.
+
+    The CSV writer emits shortest round-trippable decimals. Use the matching
+    parser so materializing a cleaned checkpoint does not change price differences
+    by a few units in the last place.
+    """
+    columns = ["datetime", market, f"{market}_volume"]
+    if market in {"bs_usdc", "cb_usdc"}:
+        columns.append(f"{market}_range")
+    try:
+        frame = pd.read_csv(path, usecols=columns, float_precision="round_trip")
+    except ValueError as error:
+        raise ValueError(f"{path}: invalid cleaned market CSV: {error}") from error
+    if frame.empty:
+        raise ValueError(f"{path}: the cleaned market contains no minutes")
+    frame["datetime"] = utc_minute_keys(frame["datetime"], str(path))
+    return frame[columns]
+
+
+def assemble_q1_dataset(markets: list[pd.DataFrame]) -> pd.DataFrame:
+    """Align already-cleaned markets, then add the five signed price differences."""
+    frame = align_minutes(markets)
+    for pair in DATASET_COMPARISONS:
+        frame[pair.difference_column] = pair.price_difference(frame)
+    return frame
+
+
 def prepare_q1_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
     """Read each source once and return the aligned prices, volumes and pairwise bases."""
     markets = [
@@ -103,10 +60,7 @@ def prepare_q1_dataset(data_dir: str | Path = DATA_DIR) -> pd.DataFrame:
         )
         for name, filename in MARKETS.items()
     ]
-    frame = align_minutes(markets)
-    for pair in DATASET_COMPARISONS:
-        frame[pair.difference_column] = pair.price_difference(frame)
-    return frame
+    return assemble_q1_dataset(markets)
 
 
 def overview_from_dataset(dataset: pd.DataFrame) -> pd.DataFrame:
@@ -137,10 +91,17 @@ def read_prepared_dataset(
         "bs_usdc_range",
     }
     if required.issubset(panel):
+        missing = sorted({"datetime", *MARKETS}.difference(panel.columns))
+        if missing:
+            raise ValueError(f"{path}: missing alignment columns: {', '.join(missing)}")
+        if panel.empty:
+            raise ValueError(f"{path}: the alignment checkpoint contains no minutes")
         return panel
     source = Path(raw_dir) if raw_dir is not None else path.parent / "data"
     if not all((source / name).is_file() for name in MARKETS.values()):
+        missing = sorted(required.difference(panel.columns))
         raise ValueError(
-            "The saved panel lacks volume/range columns; supply the six source candle files."
+            f"{path}: missing alignment columns: {', '.join(missing)}. "
+            "For a legacy panel, supply the six source candle files."
         )
     return prepare_q1_dataset(source)

@@ -115,8 +115,19 @@ class DataValidator:
 
     def check_file(self, filepath: str | Path) -> dict[str, str | int]:
         """Return a single-file audit, counting every raw row and every absent minute."""
+        _, audit = self.read_audited_file(filepath)
+        return audit
+
+    def read_audited_file(
+        self, filepath: str | Path
+    ) -> tuple[pd.DataFrame, dict[str, str | int]]:
+        """Load one CSV once and return its observations with their exact quality counts."""
         path = Path(filepath)
-        frame = pd.read_csv(path)
+        candles = pd.read_csv(path)
+        return candles, self.check_frame(candles, path)
+
+    def check_frame(self, frame: pd.DataFrame, path: Path) -> dict[str, str | int]:
+        """Audit the exact observations that will be transformed by the cleaning task."""
         missing_columns = sorted(
             {"datetime", *CANDLE_COLUMNS}.difference(frame.columns)
         )
